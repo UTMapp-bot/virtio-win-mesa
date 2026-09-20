@@ -230,6 +230,9 @@ wsi_device_init(struct wsi_device *wsi,
    WSI_GET_CB(GetCalibratedTimestampsKHR);
    WSI_GET_CB(GetQueryPoolResults);
    WSI_GET_CB(GetSemaphoreFdKHR);
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+   WSI_GET_CB(GetSemaphoreWin32HandleKHR);
+#endif
    WSI_GET_CB(ResetFences);
    WSI_GET_CB(QueueSubmit2);
    WSI_GET_CB(SetDebugUtilsObjectNameEXT);
@@ -922,6 +925,10 @@ wsi_create_image(const struct wsi_swapchain *chain,
       result = wsi_create_image_explicit_sync_drm(chain, image);
       if (result != VK_SUCCESS)
          goto fail;
+#elif defined(VK_USE_PLATFORM_WIN32_KHR)
+      result = wsi_create_image_explicit_sync_win32(chain, image);
+      if (result != VK_SUCCESS)
+         goto fail;
 #else
       result = VK_ERROR_FEATURE_NOT_PRESENT;
       goto fail;
@@ -1036,6 +1043,8 @@ wsi_destroy_image(const struct wsi_swapchain *chain,
    if (image->explicit_sync[WSI_ES_ACQUIRE].semaphore) {
 #if HAVE_LIBDRM
       wsi_destroy_image_explicit_sync_drm(chain, image);
+#elif defined(VK_USE_PLATFORM_WIN32_KHR)
+      wsi_destroy_image_explicit_sync_win32(chain, image);
 #endif
    }
 
@@ -2238,6 +2247,44 @@ wsi_AcquireNextImageKHR(VkDevice _device,
                                                       pImageIndex);
 }
 
+#ifdef _WIN32
+static VkResult
+wsi_create_sync_for_explicit_sync(struct vk_device *device,
+                                  const struct wsi_swapchain *chain,
+                                  const struct wsi_image *image,
+                                  struct vk_sync **sync)
+{
+   if (!chain->image_info.explicit_sync)
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+
+   if (device->copy_sync_payloads == NULL)
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+
+   VkResult result = vk_sync_create(device, device->physical->supported_sync_types[0],
+                                    0 /* flags */, 0 /* initial_value */, sync);
+   if (result != VK_SUCCESS)
+      return result;
+
+   const struct wsi_image_explicit_sync_timeline *release =
+      &image->explicit_sync[WSI_ES_RELEASE];
+   VK_FROM_HANDLE(vk_semaphore, semaphore, release->semaphore);
+
+   struct vk_sync_wait wait = {
+      .sync = vk_semaphore_get_active_sync(semaphore),
+      .stage_mask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .wait_value = release->timeline,
+   };
+
+   struct vk_sync_signal signal = {
+      .sync = *sync,
+      .stage_mask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .signal_value = 0,
+   };
+
+   return device->copy_sync_payloads(device, 1, &wait, 1, &signal);
+}
+#endif
+
 static VkResult
 wsi_signal_semaphore_for_image(struct vk_device *device,
                                const struct wsi_swapchain *chain,
@@ -2259,6 +2306,13 @@ wsi_signal_semaphore_for_image(struct vk_device *device,
       wsi_create_sync_for_dma_buf_wait(chain, image,
                                        VK_SYNC_FEATURE_GPU_WAIT,
                                        &semaphore->temporary);
+   if (result != VK_ERROR_FEATURE_NOT_PRESENT)
+      return result;
+#endif
+
+#ifdef _WIN32
+   VkResult result = wsi_create_sync_for_explicit_sync(device, chain, image,
+                                                       &semaphore->temporary);
    if (result != VK_ERROR_FEATURE_NOT_PRESENT)
       return result;
 #endif
@@ -2289,6 +2343,13 @@ wsi_signal_fence_for_image(struct vk_device *device,
       wsi_create_sync_for_dma_buf_wait(chain, image,
                                        VK_SYNC_FEATURE_CPU_WAIT,
                                        &fence->temporary);
+   if (result != VK_ERROR_FEATURE_NOT_PRESENT)
+      return result;
+#endif
+
+#ifdef _WIN32
+   VkResult result = wsi_create_sync_for_explicit_sync(device, chain, image,
+                                                       &fence->temporary);
    if (result != VK_ERROR_FEATURE_NOT_PRESENT)
       return result;
 #endif
@@ -3707,7 +3768,8 @@ wsi_device_supports_explicit_sync(struct wsi_device *device)
 {
    return !device->sw && device->has_timeline_semaphore &&
       (device->timeline_semaphore_export_handle_types &
-       VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT);
+       (VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT |
+        VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D11_FENCE_BIT));
 }
 
 /**
