@@ -342,6 +342,12 @@ npt_renderer_create_virtgpu(void)
 }
 
 struct npt_renderer *
+npt_renderer_create_virtgpu_ddi(const struct wddm_ioctl_ddicb *ddicb)
+{
+   return npt_vgw32_create(ddicb);
+}
+
+struct npt_renderer *
 npt_renderer_create_vtest(void)
 {
    return NULL;
