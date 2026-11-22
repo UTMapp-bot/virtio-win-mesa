@@ -839,7 +839,8 @@ wddm_virtgpu_exec(struct wddm_ioctl *wddm,
    memset(&priv.exec_buf, 0, sizeof(priv.exec_buf));
    priv.exec_buf.tag = VIRTIO_WDDM_ESCAPE_EXEC_BUF_TAG;
    wddm_virtgpu_command_header(&priv.hdr, use_ring_idx, ring_idx, cmd_size);
-   memcpy(priv.command, cmd, cmd_size);
+   if (cmd_size)
+      memcpy(priv.command, cmd, cmd_size);
 
    NTSTATUS status =
       wddm_ioctl_escape(wddm, ctx, &priv,
