@@ -1545,12 +1545,12 @@ virtgpu_init_context(struct virtgpu *gpu)
 
    if (gpu->ddicb) {
       snprintf((char *)ctx_init.ctx_init.debug_name,
-               sizeof(ctx_init.ctx_init.debug_name), "venus-win32-%llu-%s-%p",
-               (uintptr_t)GetCurrentProcessId(), proc, gpu->ddicb->hRTDevice);
+               sizeof(ctx_init.ctx_init.debug_name), "venus-win32-%lu-%s-%p",
+               GetCurrentProcessId(), proc, gpu->ddicb->hRTDevice);
    } else {
       snprintf((char *)ctx_init.ctx_init.debug_name,
-               sizeof(ctx_init.ctx_init.debug_name), "venus-win32-%llu-%s-%u",
-               (uintptr_t)GetCurrentProcessId(), proc, gpu->d3dkmt.device);
+               sizeof(ctx_init.ctx_init.debug_name), "venus-win32-%lu-%s-%u",
+               GetCurrentProcessId(), proc, gpu->d3dkmt.device);
    }
 
    NTSTATUS status =
