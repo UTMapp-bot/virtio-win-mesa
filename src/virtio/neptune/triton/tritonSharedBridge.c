@@ -52,7 +52,9 @@ tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out)
    out->caps_flags = probe->caps_flags;
    npt_env_init();
    out->no_wddm2_ddi = NPT_DEBUG(NO_WDDM2_DDI);
-   out->wddm2_0_only = NPT_DEBUG(WDDM2_0_ONLY);
+   /* The kernel driver registers WDDM 2.0, and dxgkrnl validates what each
+    * later tier of the UMD interface adds against that. */
+   out->wddm2_0_only = true;
 }
 
 bool
@@ -81,32 +83,6 @@ tritonSharedBridgeExportBlob(void *pResourceWrapper,
       opts->planes[i].pitch = exp.planes[i].pitch;
    }
    return true;
-}
-
-bool
-tritonSharedBridgeImportRes(void *pDeviceWrapper, uint32_t res_id,
-                            uint64_t size, uint32_t *out_alloc,
-                            uint32_t *out_res_kmt)
-{
-   if (!pDeviceWrapper || !res_id || !out_alloc || !out_res_kmt)
-      return false;
-   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
-   if (!dev || !dev->renderer)
-      return false;
-   return npt_renderer_import_res(dev->renderer, res_id, size,
-                                  out_alloc, out_res_kmt);
-}
-
-void
-tritonSharedBridgeReleaseImportRes(void *pDeviceWrapper, uint32_t alloc,
-                                   uint32_t res_kmt)
-{
-   if (!pDeviceWrapper)
-      return;
-   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
-   if (!dev || !dev->renderer)
-      return;
-   npt_renderer_release_import_res(dev->renderer, alloc, res_kmt);
 }
 
 void *
