@@ -53,9 +53,7 @@ tritonSharedBridgeAdapterProbe(struct triton_adapter_probe *out)
    out->caps_flags = probe->caps_flags;
    npt_env_init();
    out->no_wddm2_ddi = NPT_DEBUG(NO_WDDM2_DDI);
-   /* The kernel driver registers WDDM 2.0, and dxgkrnl validates what each
-    * later tier of the UMD interface adds against that. */
-   out->wddm2_0_only = true;
+   out->wddm2_0_only = NPT_DEBUG(WDDM2_0_ONLY);
 }
 
 bool
