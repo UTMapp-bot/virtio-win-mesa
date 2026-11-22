@@ -466,8 +466,11 @@ wddm_ioctl_create_allocation(struct wddm_ioctl *wddm,
          .NumAllocations = 1,
          .pAllocationInfo = &alloc_info,
       };
-      NTSTATUS status = hr_to_nt(wddm, wddm->ddicb->pKTCallbacks->pfnAllocateCb(
-                                          wddm->ddicb->hRTDevice, &alloc));
+      NTSTATUS status = hr_to_nt(
+         wddm, wddm->ddicb->allocate
+                  ? wddm->ddicb->allocate(wddm->ddicb->allocate_data, &alloc)
+                  : wddm->ddicb->pKTCallbacks->pfnAllocateCb(
+                       wddm->ddicb->hRTDevice, &alloc));
       if (!NT_SUCCESS(status))
          return status;
 
@@ -518,8 +521,12 @@ wddm_ioctl_destroy_allocation(struct wddm_ioctl *wddm,
          .NumAllocations = rt_resource == NULL ? 1 : 0,
          .HandleList = rt_resource == NULL ? &alloc : NULL,
       };
-      return hr_to_nt(wddm, wddm->ddicb->pKTCallbacks->pfnDeallocateCb(
-                               wddm->ddicb->hRTDevice, &destroy));
+      return hr_to_nt(
+         wddm, wddm->ddicb->deallocate
+                  ? wddm->ddicb->deallocate(wddm->ddicb->allocate_data,
+                                            &destroy)
+                  : wddm->ddicb->pKTCallbacks->pfnDeallocateCb(
+                       wddm->ddicb->hRTDevice, &destroy));
    } else {
       D3DKMT_DESTROYALLOCATION destroy = {
          .hDevice = wddm->d3dkmt.device,

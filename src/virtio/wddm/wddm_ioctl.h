@@ -59,6 +59,9 @@ typedef struct _D3DDDI_DEVICECALLBACKS D3DDDI_DEVICECALLBACKS;
 extern "C" {
 #endif
 
+struct _D3DDDICB_ALLOCATE;
+struct _D3DDDICB_DEALLOCATE;
+
 /* The runtime's side of a device, as OpenAdapter/CreateDevice receive it. */
 struct wddm_ioctl_ddicb {
    LUID AdapterLuid;
@@ -66,6 +69,15 @@ struct wddm_ioctl_ddicb {
    HANDLE hRTDevice;
    const D3DDDI_ADAPTERCALLBACKS *pAdapterCallbacks;
    const D3DDDI_DEVICECALLBACKS *pKTCallbacks;
+
+   /* The D3D12 runtime leaves pfnAllocateCb and pfnDeallocateCb of
+    * pKTCallbacks NULL: there they are callbacks of the core layer, with
+    * argument types of their own (d3d12umddi.h), and its driver gives these
+    * two to stand in for them.  NULL: pKTCallbacks is used. */
+   HRESULT (*allocate)(void *data, struct _D3DDDICB_ALLOCATE *alloc);
+   HRESULT (*deallocate)(void *data,
+                         const struct _D3DDDICB_DEALLOCATE *dealloc);
+   void *allocate_data;
 };
 
 /* A context or resource handle: .h under D3DDDICB, .kmt under D3DKMT. */
