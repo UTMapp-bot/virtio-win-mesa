@@ -234,7 +234,7 @@ struct npt_renderer_ops {
     * *out_sync reaches *out_value when the ring's fence is retired.  A wait
     * for that value which is queued on another kernel context (a present
     * context) orders that context behind the fence without a thread having
-    * to wait.  The commands go to a kernel context of their own, so a fence
+    * to wait.  The commands go to a hardware queue of their own, so a fence
     * the host holds does not hold up submit_cmd_sync.
     */
    bool (*submit_fence_sync)(struct npt_renderer *renderer, uint32_t ring_idx,
