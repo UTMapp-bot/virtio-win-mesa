@@ -99,6 +99,16 @@ union wddm_handle {
      "D3DKMTCreateContextVirtual")                                           \
    X(PFND3DKMT_DESTROYCONTEXT, destroy_context, "D3DKMTDestroyContext")      \
    X(PFND3DKMT_SUBMITCOMMAND, submit_command, "D3DKMTSubmitCommand")         \
+   X(PFND3DKMT_CREATEHWQUEUE, create_hw_queue, "D3DKMTCreateHwQueue")        \
+   X(PFND3DKMT_DESTROYHWQUEUE, destroy_hw_queue, "D3DKMTDestroyHwQueue")     \
+   X(PFND3DKMT_SUBMITCOMMANDTOHWQUEUE, submit_command_to_hw_queue,           \
+     "D3DKMTSubmitCommandToHwQueue")                                         \
+   X(PFND3DKMT_SUBMITSIGNALSYNCOBJECTSTOHWQUEUE,                             \
+     submit_signal_sync_objects_to_hw_queue,                                 \
+     "D3DKMTSubmitSignalSyncObjectsToHwQueue")                               \
+   X(PFND3DKMT_SUBMITWAITFORSYNCOBJECTSTOHWQUEUE,                            \
+     submit_wait_for_sync_objects_to_hw_queue,                               \
+     "D3DKMTSubmitWaitForSyncObjectsToHwQueue")                              \
    X(PFND3DKMT_CREATEPAGINGQUEUE, create_paging_queue,                       \
      "D3DKMTCreatePagingQueue")                                              \
    X(PFND3DKMT_MAKERESIDENT, make_resident, "D3DKMTMakeResident")            \
@@ -198,6 +208,70 @@ wddm_ioctl_create_context_virtual(struct wddm_ioctl *wddm,
 NTSTATUS
 wddm_ioctl_destroy_context(struct wddm_ioctl *wddm,
                            const union wddm_handle *ctx);
+
+/* A context for hardware queues, on the kernel driver's node for them. */
+NTSTATUS
+wddm_ioctl_create_context_hw(struct wddm_ioctl *wddm,
+                             unsigned node,
+                             union wddm_handle *ctx);
+
+/* A hardware queue: what is submitted to it reaches the kernel driver at
+ * once and in order, and its progress fence takes the id of a submission
+ * when the kernel driver reports that one done. */
+struct wddm_ioctl_hw_queue {
+   union wddm_handle h;
+   D3DKMT_HANDLE progress_fence;
+   const volatile uint64_t *progress_value;
+   /* The id of the last submission; ids go up by one. */
+   uint64_t submitted;
+};
+
+/* no_gpu_timeout: the scheduler declares the queues' node hung when it has
+ * pending submissions and no queue on it, of any process, completes one for
+ * two seconds.  A queue whose submissions the host may hold for longer (GPU
+ * work, a frame to be shown) is created without that timeout: while only
+ * such queues are pending, the scheduler asks the kernel driver whether the
+ * engine is responsive instead. */
+NTSTATUS
+wddm_ioctl_create_hw_queue(struct wddm_ioctl *wddm,
+                           const union wddm_handle *ctx,
+                           bool no_gpu_timeout,
+                           struct wddm_ioctl_hw_queue *queue);
+
+/* Before the queue's context: destroying the context takes its queues with
+ * it, and their handles and progress-fence mappings go stale.  A queue
+ * whose destroy failed is left as it was. */
+NTSTATUS
+wddm_ioctl_destroy_hw_queue(struct wddm_ioctl *wddm,
+                            struct wddm_ioctl_hw_queue *queue);
+
+/* Submit private driver data to the queue; *id receives the value its
+ * progress fence takes when the kernel driver is done with it.  Not safe
+ * against another submission to the same queue. */
+NTSTATUS
+wddm_ioctl_submit_to_hw_queue(struct wddm_ioctl *wddm,
+                              struct wddm_ioctl_hw_queue *queue,
+                              void *priv,
+                              unsigned priv_size,
+                              const D3DKMT_HANDLE *written_primaries,
+                              uint32_t num_primaries,
+                              uint64_t *id);
+
+/* Signal a monitored fence when the queue gets here, i.e. once everything
+ * submitted to it before is done. */
+NTSTATUS
+wddm_ioctl_hw_queue_signal(struct wddm_ioctl *wddm,
+                           const struct wddm_ioctl_hw_queue *queue,
+                           D3DKMT_HANDLE sync,
+                           uint64_t value);
+
+/* Hold what is submitted to the queue after this until the fence has the
+ * value. */
+NTSTATUS
+wddm_ioctl_hw_queue_wait(struct wddm_ioctl *wddm,
+                         const struct wddm_ioctl_hw_queue *queue,
+                         D3DKMT_HANDLE sync,
+                         uint64_t value);
 
 /* A command for the scheduler: it carries no DMA buffer, only private driver
  * data, and names the primaries it writes. */
@@ -347,6 +421,18 @@ wddm_virtgpu_submit(struct wddm_ioctl *wddm,
                     size_t cmd_size,
                     const D3DKMT_HANDLE *written_primaries,
                     uint32_t num_primaries);
+
+/* Submit a command to a hardware queue.  The kernel driver sends it to the
+ * host with a fence of its own and reports the submission done when the host
+ * signals that one, which on a ring the host holds is when the GPU is done. */
+NTSTATUS
+wddm_virtgpu_submit_hw(struct wddm_ioctl *wddm,
+                       struct wddm_ioctl_hw_queue *queue,
+                       bool use_ring_idx,
+                       uint8_t ring_idx,
+                       const void *cmd,
+                       size_t cmd_size,
+                       uint64_t *id);
 
 /* Submit a wait for a wddm_virtgpu_exec fence through the scheduler. */
 NTSTATUS

@@ -281,16 +281,20 @@ wddm_ioctl_get_device_state(struct wddm_ioctl *wddm)
    }
 }
 
-NTSTATUS
-wddm_ioctl_create_context_virtual(struct wddm_ioctl *wddm,
-                                  unsigned node,
-                                  union wddm_handle *ctx)
+static NTSTATUS
+wddm_create_context(struct wddm_ioctl *wddm,
+                    unsigned node,
+                    bool hw_queue,
+                    union wddm_handle *ctx)
 {
    memset(ctx, 0, sizeof(*ctx));
 
    if (wddm->ddicb) {
       D3DDDICB_CREATECONTEXTVIRTUAL context = {
          .NodeOrdinal = node,
+         .Flags = {
+            .HwQueueSupported = hw_queue,
+         },
       };
       NTSTATUS status =
          hr_to_nt(wddm, wddm->ddicb->pKTCallbacks->pfnCreateContextVirtualCb(
@@ -302,12 +306,204 @@ wddm_ioctl_create_context_virtual(struct wddm_ioctl *wddm,
       D3DKMT_CREATECONTEXTVIRTUAL context = {
          .hDevice = wddm->d3dkmt.device,
          .NodeOrdinal = node,
+         .Flags = {
+            .HwQueueSupported = hw_queue,
+         },
          .ClientHint = D3DKMT_CLIENTHINT_UNKNOWN,
       };
       NTSTATUS status = wddm->d3dkmt.cb.create_context_virtual(&context);
       if (NT_SUCCESS(status))
          ctx->kmt = context.hContext;
       return status;
+   }
+}
+
+NTSTATUS
+wddm_ioctl_create_context_virtual(struct wddm_ioctl *wddm,
+                                  unsigned node,
+                                  union wddm_handle *ctx)
+{
+   return wddm_create_context(wddm, node, false, ctx);
+}
+
+NTSTATUS
+wddm_ioctl_create_context_hw(struct wddm_ioctl *wddm,
+                             unsigned node,
+                             union wddm_handle *ctx)
+{
+   return wddm_create_context(wddm, node, true, ctx);
+}
+
+NTSTATUS
+wddm_ioctl_create_hw_queue(struct wddm_ioctl *wddm,
+                           const union wddm_handle *ctx,
+                           bool no_gpu_timeout,
+                           struct wddm_ioctl_hw_queue *queue)
+{
+   memset(queue, 0, sizeof(*queue));
+
+   if (wddm->ddicb) {
+      /* A runtime before WDDM 2.2 has none of the queue callbacks: no queue
+       * then, so none of the other calls is ever made on one. */
+      const D3DDDI_DEVICECALLBACKS *cb = wddm->ddicb->pKTCallbacks;
+      if (!cb->pfnCreateHwQueueCb || !cb->pfnDestroyHwQueueCb ||
+          !cb->pfnSubmitCommandToHwQueueCb ||
+          !cb->pfnSubmitSignalSyncObjectsToHwQueueCb ||
+          !cb->pfnSubmitWaitForSyncObjectsToHwQueueCb)
+         return STATUS_NOT_SUPPORTED;
+      D3DDDICB_CREATEHWQUEUE create = {
+         .hHwContext = ctx->h,
+         .Flags = { .DisableGpuTimeout = no_gpu_timeout },
+      };
+      NTSTATUS status =
+         hr_to_nt(wddm, wddm->ddicb->pKTCallbacks->pfnCreateHwQueueCb(
+                           wddm->ddicb->hRTDevice, &create));
+      if (!NT_SUCCESS(status))
+         return status;
+      queue->h.h = create.hHwQueue;
+      queue->progress_fence = create.hHwQueueProgressFence;
+      queue->progress_value = create.HwQueueProgressFenceCPUVirtualAddress;
+   } else {
+      D3DKMT_CREATEHWQUEUE create = {
+         .hHwContext = ctx->kmt,
+         .Flags = { .DisableGpuTimeout = no_gpu_timeout },
+      };
+      NTSTATUS status = wddm->d3dkmt.cb.create_hw_queue(&create);
+      if (!NT_SUCCESS(status))
+         return status;
+      queue->h.kmt = create.hHwQueue;
+      queue->progress_fence = create.hHwQueueProgressFence;
+      queue->progress_value = create.HwQueueProgressFenceCPUVirtualAddress;
+   }
+   return STATUS_SUCCESS;
+}
+
+NTSTATUS
+wddm_ioctl_destroy_hw_queue(struct wddm_ioctl *wddm,
+                            struct wddm_ioctl_hw_queue *queue)
+{
+   NTSTATUS status;
+   if (!queue->h.kmt && !queue->h.h)
+      return STATUS_SUCCESS;
+   if (wddm->ddicb) {
+      D3DDDICB_DESTROYHWQUEUE destroy = {
+         .hHwQueue = queue->h.h,
+      };
+      status = hr_to_nt(wddm, wddm->ddicb->pKTCallbacks->pfnDestroyHwQueueCb(
+                                 wddm->ddicb->hRTDevice, &destroy));
+   } else {
+      D3DKMT_DESTROYHWQUEUE destroy = {
+         .hHwQueue = queue->h.kmt,
+      };
+      status = wddm->d3dkmt.cb.destroy_hw_queue(&destroy);
+   }
+   /* Kept on failure: the caller may try again. */
+   if (NT_SUCCESS(status))
+      memset(queue, 0, sizeof(*queue));
+   return status;
+}
+
+NTSTATUS
+wddm_ioctl_submit_to_hw_queue(struct wddm_ioctl *wddm,
+                              struct wddm_ioctl_hw_queue *queue,
+                              void *priv,
+                              unsigned priv_size,
+                              const D3DKMT_HANDLE *written_primaries,
+                              uint32_t num_primaries,
+                              uint64_t *id)
+{
+   const uint64_t next = queue->submitted + 1;
+   NTSTATUS status;
+
+   /* As for wddm_ioctl_submit_command, the length must not be zero. */
+   if (wddm->ddicb) {
+      D3DDDICB_SUBMITCOMMANDTOHWQUEUE submit = {
+         .hHwQueue = queue->h.h,
+         .HwQueueProgressFenceId = next,
+         .CommandLength = priv_size,
+         .pPrivateDriverData = priv,
+         .PrivateDriverDataSize = priv_size,
+         .NumPrimaries = num_primaries,
+         .WrittenPrimaries = written_primaries,
+      };
+      status = hr_to_nt(wddm,
+                        wddm->ddicb->pKTCallbacks->pfnSubmitCommandToHwQueueCb(
+                           wddm->ddicb->hRTDevice, &submit));
+   } else {
+      D3DKMT_SUBMITCOMMANDTOHWQUEUE submit = {
+         .hHwQueue = queue->h.kmt,
+         .HwQueueProgressFenceId = next,
+         .CommandLength = priv_size,
+         .pPrivateDriverData = priv,
+         .PrivateDriverDataSize = priv_size,
+         .NumPrimaries = num_primaries,
+         .WrittenPrimaries = written_primaries,
+      };
+      status = wddm->d3dkmt.cb.submit_command_to_hw_queue(&submit);
+   }
+   if (NT_SUCCESS(status)) {
+      queue->submitted = next;
+      if (id)
+         *id = next;
+   }
+   return status;
+}
+
+NTSTATUS
+wddm_ioctl_hw_queue_signal(struct wddm_ioctl *wddm,
+                           const struct wddm_ioctl_hw_queue *queue,
+                           D3DKMT_HANDLE sync,
+                           uint64_t value)
+{
+   if (wddm->ddicb) {
+      HANDLE h = queue->h.h;
+      D3DDDICB_SUBMITSIGNALSYNCOBJECTSTOHWQUEUE signal = {
+         .BroadcastHwQueueCount = 1,
+         .BroadcastHwQueueArray = &h,
+         .ObjectCount = 1,
+         .ObjectHandleArray = &sync,
+         .FenceValueArray = &value,
+      };
+      return hr_to_nt(
+         wddm, wddm->ddicb->pKTCallbacks->pfnSubmitSignalSyncObjectsToHwQueueCb(
+                  wddm->ddicb->hRTDevice, &signal));
+   } else {
+      D3DKMT_HANDLE h = queue->h.kmt;
+      D3DKMT_SUBMITSIGNALSYNCOBJECTSTOHWQUEUE signal = {
+         .BroadcastHwQueueCount = 1,
+         .BroadcastHwQueueArray = &h,
+         .ObjectCount = 1,
+         .ObjectHandleArray = &sync,
+         .FenceValueArray = &value,
+      };
+      return wddm->d3dkmt.cb.submit_signal_sync_objects_to_hw_queue(&signal);
+   }
+}
+
+NTSTATUS
+wddm_ioctl_hw_queue_wait(struct wddm_ioctl *wddm,
+                         const struct wddm_ioctl_hw_queue *queue,
+                         D3DKMT_HANDLE sync,
+                         uint64_t value)
+{
+   if (wddm->ddicb) {
+      D3DDDICB_SUBMITWAITFORSYNCOBJECTSTOHWQUEUE wait = {
+         .hHwQueue = queue->h.h,
+         .ObjectCount = 1,
+         .ObjectHandleArray = &sync,
+         .FenceValueArray = &value,
+      };
+      return hr_to_nt(
+         wddm, wddm->ddicb->pKTCallbacks->pfnSubmitWaitForSyncObjectsToHwQueueCb(
+                  wddm->ddicb->hRTDevice, &wait));
+   } else {
+      D3DKMT_SUBMITWAITFORSYNCOBJECTSTOHWQUEUE wait = {
+         .hHwQueue = queue->h.kmt,
+         .ObjectCount = 1,
+         .ObjectHandleArray = &sync,
+         .FenceValueArray = &value,
+      };
+      return wddm->d3dkmt.cb.submit_wait_for_sync_objects_to_hw_queue(&wait);
    }
 }
 
@@ -885,6 +1081,35 @@ wddm_virtgpu_submit(struct wddm_ioctl *wddm,
       wddm, ctx, &priv,
       (unsigned)(sizeof(priv.submit) + sizeof(priv.hdr) + cmd_size),
       written_primaries, num_primaries);
+}
+
+NTSTATUS
+wddm_virtgpu_submit_hw(struct wddm_ioctl *wddm,
+                       struct wddm_ioctl_hw_queue *queue,
+                       bool use_ring_idx,
+                       uint8_t ring_idx,
+                       const void *cmd,
+                       size_t cmd_size,
+                       uint64_t *id)
+{
+   if (cmd_size > WDDM_VIRTGPU_MAX_COMMAND_SIZE)
+      return STATUS_INVALID_PARAMETER;
+
+   struct {
+      VIRTIO_WDDM_SubmitCommand submit;
+      VIRTIO_WDDM_CommandHeader hdr;
+      uint8_t command[WDDM_VIRTGPU_MAX_COMMAND_SIZE];
+   } priv;
+
+   priv.submit.tag = VIRTIO_WDDM_SUBMIT_COMMAND_VIRTUAL_TAG;
+   wddm_virtgpu_command_header(&priv.hdr, use_ring_idx, ring_idx, cmd_size);
+   if (cmd_size)
+      memcpy(priv.command, cmd, cmd_size);
+
+   return wddm_ioctl_submit_to_hw_queue(
+      wddm, queue, &priv,
+      (unsigned)(sizeof(priv.submit) + sizeof(priv.hdr) + cmd_size), NULL, 0,
+      id);
 }
 
 NTSTATUS
