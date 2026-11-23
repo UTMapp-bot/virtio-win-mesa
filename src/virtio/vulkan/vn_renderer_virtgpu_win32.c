@@ -280,9 +280,15 @@ virtgpu_ioctl_create_hw_queue(struct virtgpu *gpu,
                               struct virtgpu_exec_context_virtual *ctx,
                               struct virtgpu_hw_queue *hw_queue)
 {
+   /* Without the GPU timeout: the scheduler declares the node of the hardware
+    * queues hung when it has pending submissions and none, of any process,
+    * completes for two seconds, and a batch is done when the host's GPU is.
+    * Without it the scheduler asks the kernel driver whether the engine is
+    * responsive instead. */
    if (gpu->ddicb != NULL) {
       D3DDDICB_CREATEHWQUEUE create_hw_queue = {
          .hHwContext = ctx->h,
+         .Flags = { .DisableGpuTimeout = 1 },
       };
       NTSTATUS status =
          hr_to_nt(gpu, gpu->ddicb->pKTCallbacks->pfnCreateHwQueueCb(
@@ -300,6 +306,7 @@ virtgpu_ioctl_create_hw_queue(struct virtgpu *gpu,
    } else {
       D3DKMT_CREATEHWQUEUE create_hw_queue = {
          .hHwContext = ctx->kmt,
+         .Flags = { .DisableGpuTimeout = 1 },
       };
       NTSTATUS status = gpu->d3dkmt.cb.create_hw_queue(&create_hw_queue);
       if (!NT_SUCCESS(status)) {
