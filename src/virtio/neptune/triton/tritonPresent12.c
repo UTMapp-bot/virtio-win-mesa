@@ -82,10 +82,17 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
         .tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG,
     };
 
+    /* Private data ends in the share key (tritonShare12.c). */
+#pragma pack(push, 1)
+    struct { TRITON_ALLOC_PRIVATE ap; TRITON12_SHARE_KEY key; } pd;
+#pragma pack(pop)
+    pd.ap = ap;
+    triton12ShareKey(p, &r->Share, &pd.key);
+
     D3D12DDI_ALLOCATION_INFO_0022 ai;
     memset(&ai, 0, sizeof(ai));
-    ai.pPrivateDriverData    = &ap;
-    ai.PrivateDriverDataSize = sizeof(ap);
+    ai.pPrivateDriverData    = &pd;
+    ai.PrivateDriverDataSize = sizeof(pd);
     if (primary) {
         ai.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
         ai.VidPnSourceId = 0;
@@ -138,7 +145,8 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
 /* ---------- residency-only KM allocation ---------- */
 
 D3DKMT_HANDLE
-triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource)
+triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource,
+                           const TRITON12_SHARE_REF *share)
 {
     if (!p || !hRTResource)
         return 0;
@@ -149,19 +157,23 @@ triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource)
      * exists for dxgkrnl only, with no resource on the host and nothing on
      * the wire.  One page of the segment's address space is the whole cost;
      * thousands of these come and go while a title loads. */
-    VIRTIO_WDDM_CreateAllocation ap;
-    memset(&ap, 0, sizeof(ap));
-    ap.base.blob.tag  = VIRTIO_WDDM_ALLOCATE_BLOB_TAG;
-    ap.base.blob.size = 4096;
-    ap.modifier       = 0x00ffffffffffffffull; /* DRM_FORMAT_MOD_INVALID */
+    /* Private data ends in the share key (tritonShare12.c). */
+#pragma pack(push, 1)
+    struct { VIRTIO_WDDM_CreateAllocation ap; TRITON12_SHARE_KEY key; } pd;
+#pragma pack(pop)
+    memset(&pd, 0, sizeof(pd));
+    pd.ap.base.blob.tag  = VIRTIO_WDDM_ALLOCATE_BLOB_TAG;
+    pd.ap.base.blob.size = 4096;
+    pd.ap.modifier       = 0x00ffffffffffffffull; /* DRM_FORMAT_MOD_INVALID */
+    triton12ShareKey(p, share, &pd.key);
     const VIRTIO_WDDM_CreateResource resPriv = {
         .tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG,
     };
 
     D3D12DDI_ALLOCATION_INFO_0022 ai;
     memset(&ai, 0, sizeof(ai));
-    ai.pPrivateDriverData    = &ap;
-    ai.PrivateDriverDataSize = sizeof(ap);
+    ai.pPrivateDriverData    = &pd;
+    ai.PrivateDriverDataSize = sizeof(pd);
 
     D3D12DDICB_ALLOCATE_0022 cb;
     memset(&cb, 0, sizeof(cb));
@@ -189,7 +201,8 @@ triton12RegisterResidencyAlloc(PTRITON12_DEVICE p, PTRITON12_RESOURCE r)
 {
     if (!p || !r || r->hKMAllocation)
         return FALSE;
-    r->hKMAllocation = triton12AllocResidencyOnly(p, r->hRTResource.handle);
+    r->hKMAllocation = triton12AllocResidencyOnly(p, r->hRTResource.handle,
+                                                  &r->Share);
     if (!r->hKMAllocation)
         return FALSE;
     r->ResidencyOnlyAlloc = TRUE;
@@ -213,6 +226,9 @@ t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
     PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
     if (!p || !r)
         return 0;
+    /* An opened resource has the allocation it was opened with. */
+    if (r->OpenedAlloc)
+        return r->hKMAllocation;
     /* Replace a residency-only placeholder with a real export. */
     if (!r->hKMAllocation || r->ResidencyOnlyAlloc) {
         if (triton12RegisterSharedBlob(p, r, FALSE, NULL))
