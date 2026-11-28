@@ -127,6 +127,10 @@ npt_vgw32_queue_init(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue)
 static void
 npt_vgw32_queue_fini(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue)
 {
+   if (npt_renderer_runtime_gone(&gpu->base)) {
+      queue->has_queue = queue->has_ctx = false;
+      return;
+   }
    if (queue->has_queue)
       wddm_ioctl_destroy_hw_queue(&gpu->wddm, &queue->q);
    if (queue->has_ctx)
@@ -142,6 +146,8 @@ npt_vgw32_queue_submit(struct npt_virtgpu *gpu, struct npt_vgw32_queue *queue,
                        uint8_t ring_idx, const void *data, size_t size,
                        uint64_t *id)
 {
+   if (npt_renderer_runtime_gone(&gpu->base))
+      return STATUS_DEVICE_REMOVED;
    EnterCriticalSection(&queue->cs);
    NTSTATUS status = wddm_virtgpu_submit_hw(&gpu->wddm, &queue->q, true,
                                             ring_idx, data, size, id);
@@ -153,6 +159,8 @@ static struct npt_renderer_shmem *
 npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   if (npt_renderer_runtime_gone(r))
+      return NULL;
 
    struct npt_virtgpu_shmem *s = calloc(1, sizeof(*s));
    if (!s)
@@ -214,6 +222,11 @@ npt_vgw32_shmem_destroy(struct npt_renderer *r, struct npt_renderer_shmem *_s)
    if (!s)
       return;
 
+   /* The allocation and its mapping went with the runtime device. */
+   if (npt_renderer_runtime_gone(r)) {
+      free(s);
+      return;
+   }
    if (s->base.mmap_ptr)
       wddm_virtgpu_blob_unmap(&gpu->wddm, s->alloc, s->base.mmap_ptr);
    wddm_ioctl_destroy_allocation(&gpu->wddm, s->alloc, s->res_kmt, NULL);
@@ -225,6 +238,8 @@ npt_vgw32_submit_cmd(struct npt_renderer *r, const void *data, size_t size)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
 
+   if (npt_renderer_runtime_gone(r))
+      return false;
    /* The escape names the sync queue's context, which only one thread may
     * use at a time (the D3D runtime's rule for a context's callbacks). */
    EnterCriticalSection(&gpu->sync.cs);
@@ -289,6 +304,9 @@ static uint64_t
 npt_vgw32_fence_sync_completed(struct npt_renderer *r)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
+   /* Its mapping went with the runtime device: nothing is pending. */
+   if (npt_renderer_runtime_gone(r))
+      return UINT64_MAX;
    /* 64 bits: an x86 process needs an atomic read. */
    return npt_vgw32_progress(&gpu->frame);
 }
@@ -298,7 +316,8 @@ npt_vgw32_fence_sync_wait(struct npt_renderer *r, uint64_t value,
                           uint32_t timeout_ms)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
-   if (npt_vgw32_progress(&gpu->frame) >= value)
+   if (npt_renderer_runtime_gone(r) ||
+       npt_vgw32_progress(&gpu->frame) >= value)
       return true;
 
    HANDLE ev = (HANDLE)npt_event_thread_temp_event();
@@ -331,7 +350,7 @@ npt_vgw32_destroy(struct npt_renderer *r)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
 
-   if (gpu->opened) {
+   if (gpu->opened && !npt_renderer_runtime_gone(r)) {
       npt_vgw32_queue_fini(gpu, &gpu->frame);
       npt_vgw32_queue_fini(gpu, &gpu->sync);
       wddm_ioctl_close(&gpu->wddm);
