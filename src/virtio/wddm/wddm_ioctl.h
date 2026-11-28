@@ -81,6 +81,12 @@ struct wddm_ioctl_ddicb {
    HRESULT (*deallocate)(void *data,
                          const struct _D3DDDICB_DEALLOCATE *dealloc);
    void *allocate_data;
+
+   /* A D3D10/11 driver which does not report D3D11DDICAPS_FREETHREADED
+    * "can only call the callback functions when a thread has called into
+    * the driver" (DXGI1_3_DDI_BASE_FUNCTIONS, threading rules): nothing of
+    * these callbacks may run on a thread of the driver's own. */
+   bool callbacks_in_ddi_calls_only;
 };
 
 /* A context or resource handle: .h under D3DDDICB, .kmt under D3DKMT. */
